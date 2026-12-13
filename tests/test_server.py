@@ -236,6 +236,38 @@ class DatasetTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_inexact_bounds_and_invalid_revision_never_mutate_state(self) -> None:
+        dataset = Dataset(self.root)
+        before = copy.deepcopy(dataset.state)
+        on_disk = dataset.state_path.read_bytes()
+        for key, value in (("x0", -0.1), ("x1", 100.2), ("global_y0", 1.5),
+                           ("global_y1", None), ("x0", True), ("x0", float("inf")),
+                           ("revision", False), ("revision", 0.0), ("current_index", None)):
+            with self.subTest(key=key, value=value):
+                payload = copy.deepcopy(before)
+                target = payload if key in ("current_index", "revision") else payload["items"][0]
+                target[key] = value
+                with self.assertRaises(ValueError):
+                    dataset.save_state(payload)
+                self.assertEqual(dataset.state, before)
+                self.assertEqual(dataset.state_path.read_bytes(), on_disk)
+                self.assertFalse(dataset.events_path.exists())
+        payload = copy.deepcopy(before)
+        del payload["items"][0]["x1"]
+        with self.assertRaises(ValueError):
+            dataset.save_state(payload)
+
+    def test_sort_keeps_selected_panel_across_save_and_restart(self) -> None:
+        dataset = Dataset(self.root)
+        payload = copy.deepcopy(dataset.state)
+        earlier = dict(payload["items"][0], provisional_id="two", global_y0="10", global_y1=50)
+        payload["items"].append(earlier)
+        payload["current_index"] = 0
+        dataset.save_state(payload)
+        for state in (dataset.state, Dataset(self.root).state):
+            self.assertEqual(state["items"][0]["global_y0"], 10)
+            self.assertEqual(state["items"][state["current_index"]]["provisional_id"], "one")
+
     def test_rejects_out_of_bounds_state(self) -> None:
         dataset = Dataset(self.root)
         payload = {"items": [{

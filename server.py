@@ -32,6 +32,19 @@ class StateConflict(Exception):
     """Raised when a stale browser attempts to overwrite newer review state."""
 
 
+def integer_field(value: Any, name: str) -> int:
+    # Keep legacy decimal strings, but never silently truncate a coordinate.
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        digits = value.strip()
+        if digits.startswith(("+", "-")):
+            digits = digits[1:]
+        if digits.isdecimal():
+            return int(value)
+    raise ValueError(f"{name} must be an integer")
+
+
 def load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -142,8 +155,8 @@ class Dataset:
         if not isinstance(raw, dict):
             raise ValueError("each source must be an object")
         name = str(raw.get("name", "")).strip()
-        y0 = int(raw["global_y0"])
-        y1 = int(raw["global_y1"])
+        y0 = integer_field(raw.get("global_y0"), "global_y0")
+        y1 = integer_field(raw.get("global_y1"), "global_y1")
         if not name or y0 < 0 or y0 >= y1:
             raise ValueError("invalid source range")
         return {"name": name, "global_y0": y0, "global_y1": y1}
@@ -179,7 +192,7 @@ class Dataset:
             revision = 0
         elif isinstance(payload, dict):
             items = payload.get("items")
-            current_index = int(payload.get("current_index", 0))
+            current_index = integer_field(payload.get("current_index", 0), "current_index")
             revision = payload.get("revision", 0)
         else:
             raise ValueError("state must be an object or a list")
@@ -201,8 +214,10 @@ class Dataset:
                 raise ValueError(f"duplicate provisional_id: {provisional_id}")
             seen.add(provisional_id)
 
-            x0, x1 = int(item["x0"]), int(item["x1"])
-            y0, y1 = int(item["global_y0"]), int(item["global_y1"])
+            x0 = integer_field(item.get("x0"), "x0")
+            x1 = integer_field(item.get("x1"), "x1")
+            y0 = integer_field(item.get("global_y0"), "global_y0")
+            y1 = integer_field(item.get("global_y1"), "global_y1")
             if not (0 <= x0 < x1 <= self.stream_width and 0 <= y0 < y1 <= self.stream_height):
                 raise ValueError(f"invalid bounds for {provisional_id}")
             panel_type = str(item.get("panel_type", self.panel_types[0]))
@@ -229,10 +244,13 @@ class Dataset:
                 "reviewer_note": str(item.get("reviewer_note", "")),
             })
 
+        current_index = max(0, min(current_index, len(normalized) - 1))
+        selected = normalized[current_index]
         normalized.sort(key=lambda item: (item["global_y0"], item["global_y1"], item["x0"], item["x1"]))
         for index, item in enumerate(normalized, start=1):
             item["order"] = index
-        current_index = max(0, min(current_index, len(normalized) - 1))
+            if item is selected:
+                current_index = index - 1
         return {
             "schema_version": 1,
             "revision": revision,
@@ -273,6 +291,8 @@ class Dataset:
         with self._save_lock:
             submitted_revision = payload.get("revision")
             current_revision = self.state["revision"]
+            if type(submitted_revision) is not int or submitted_revision < 0:
+                raise ValueError("revision must be a non-negative integer")
             if submitted_revision != current_revision:
                 raise StateConflict(
                     f"stale review revision: expected {current_revision}, got {submitted_revision}"
